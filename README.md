@@ -185,6 +185,8 @@ sensors: # optional, the Sensors screen (see below)
 | `air_quality_entity`     | no       | An entity carrying a US EPA air-quality index. Adds the AQI gauge.                                                                                 |
 | `uv_index_entity`        | no       | An entity carrying a UV index. Adds the UV gauge.                                                                                                  |
 | `fan_min_on_time_entity` | no       | A `number` entity for fan minimum runtime. Adds a selector to the Fan screen.                                                                      |
+| `clear_hold_entity`      | no       | The button / script that clears a hold (HomeKit ecobee: `button.<name>_clear_hold`). Enables the Hold banner, whose ✕ presses it.                  |
+| `hold_entity`            | no       | Optional on/off entity that is `on` during a hold, for setups the Hold banner cannot detect on its own (ADR-0012).                                 |
 | `sensors`                | no       | Temperature entities for the Sensors screen (see below).                                                                                           |
 | `inactivity_timeout`     | no       | Seconds an open control waits, idle, before returning home. `0` disables. Default 25.                                                              |
 | `standby_screen`         | no       | Dim to a minimal clock display when left idle. Default off.                                                                                        |

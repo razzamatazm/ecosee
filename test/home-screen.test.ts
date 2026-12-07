@@ -372,3 +372,33 @@ describe('Home Screen foot cluster (air quality + UV index)', () => {
     expect(foot!.childElementCount).toBe(1);
   });
 });
+
+describe('Home Screen Hold banner (ADR-0012)', () => {
+  it('replaces the ovals with the banner and emits clear-hold from its ✕', async () => {
+    const el = await mount(view({ hold: { heat: 66, cool: 76 } }));
+    expect(ovals(el)).toHaveLength(0);
+    const banner = el.shadowRoot!.querySelector('.hold')!;
+    expect(banner.textContent).toContain('66');
+    expect(banner.textContent).toContain('76');
+    const actions: HomeActionDetail[] = [];
+    el.addEventListener('ecosee-action', (e) => actions.push((e as CustomEvent<HomeActionDetail>).detail));
+    (banner.querySelector('.clear') as HTMLButtonElement).click();
+    expect(actions).toEqual([{ action: 'clear-hold', setpoint: undefined }]);
+  });
+
+  it('renders a pending banner without a ✕ while the clear is in flight', async () => {
+    const el = await mount(view({ hold: { heat: 66, cool: 76, pending: true } }));
+    const banner = el.shadowRoot!.querySelector('.hold')!;
+    expect(banner.classList.contains('pending')).toBe(true);
+    expect(banner.textContent).toContain('Pending update');
+    expect(banner.textContent).not.toContain('Hold');
+    expect(banner.querySelector('.clear')).toBeNull();
+    expect(ovals(el)).toHaveLength(0);
+  });
+
+  it('shows the ovals when no hold', async () => {
+    const el = await mount(view({ hold: null }));
+    expect(el.shadowRoot!.querySelector('.hold')).toBeNull();
+    expect(ovals(el)).toHaveLength(2);
+  });
+});

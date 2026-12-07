@@ -517,3 +517,89 @@ describe('ecosee-card wiring — appearance', () => {
     expect(card.shadowRoot!.querySelector('ecosee-home-screen')).not.toBeNull();
   });
 });
+
+describe('ecosee-card wiring — Hold banner optimistic clear (ADR-0012)', () => {
+  const GRACE = 30_000;
+
+  /** A HomeKit-style held thermostat: its device's current-mode select reads
+   *  `unknown`. Ids are test fixtures only — the card reads them from config. */
+  async function mountHeld(failCall = false) {
+    const { hass, calls } = fakeHass({
+      entities: [
+        climateEntity('heat_cool', { target_temp_low: 63, target_temp_high: 76, current_temperature: 68 }),
+        { entity_id: 'button.t_clear_hold', state: 'unknown', attributes: {} },
+        { entity_id: 'select.t_current_mode', state: 'unknown', attributes: {} },
+      ],
+    });
+    hass.entities = {
+      'climate.t': { entity_id: 'climate.t', device_id: 'd1' },
+      'select.t_current_mode': { entity_id: 'select.t_current_mode', device_id: 'd1' },
+    };
+    if (failCall) hass.callService = async () => Promise.reject(new Error('nope'));
+    const card = document.createElement('ecosee-card') as EcoseeCard;
+    card.setConfig({ type: 'custom:ecosee-card', entity: 'climate.t', clear_hold_entity: 'button.t_clear_hold' });
+    card.hass = hass;
+    document.body.appendChild(card);
+    await card.updateComplete;
+    return { card, hass, calls };
+  }
+  const banner = (card: EcoseeCard) =>
+    card.shadowRoot!.querySelector('ecosee-home-screen')!.shadowRoot!.querySelector('.hold');
+  /** The normal (clearable) banner: shown, not pending, with its ✕. */
+  const bannerShown = (card: EcoseeCard) => {
+    const b = banner(card);
+    return b !== null && !b.classList.contains('pending') && b.querySelector('.clear') !== null;
+  };
+  const bannerPending = (card: EcoseeCard) => banner(card)?.classList.contains('pending') === true;
+
+  beforeEach(() => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }));
+
+  it('switches the banner to "Pending update" on ✕ and presses the clear-hold entity', async () => {
+    const { card, calls } = await mountHeld();
+    expect(bannerShown(card)).toBe(true);
+    fireAction(card, 'clear-hold');
+    await card.updateComplete;
+    expect(calls).toEqual([
+      { domain: 'button', service: 'press', data: { entity_id: 'button.t_clear_hold' }, returnResponse: undefined },
+    ]);
+    expect(bannerPending(card)).toBe(true);
+    expect(banner(card)!.textContent).toContain('Pending update');
+    expect(banner(card)!.querySelector('.clear')).toBeNull();
+    // Still pending on a hass push where the thermostat hasn't caught up yet.
+    card.hass = { ...card.hass! };
+    await card.updateComplete;
+    expect(bannerPending(card)).toBe(true);
+  });
+
+  it('brings the banner back if the hold is still reported after the grace period', async () => {
+    const { card } = await mountHeld();
+    fireAction(card, 'clear-hold');
+    await card.updateComplete;
+    vi.advanceTimersByTime(GRACE);
+    await card.updateComplete;
+    expect(bannerShown(card)).toBe(true);
+  });
+
+  it('shows a new hold straight away once the old one has cleared', async () => {
+    const { card, hass } = await mountHeld();
+    fireAction(card, 'clear-hold');
+    await card.updateComplete;
+    const mode = (state: string) => ({ entity_id: 'select.t_current_mode', state, attributes: {} });
+    card.hass = { ...hass, states: { ...hass.states, 'select.t_current_mode': mode('home') } };
+    await card.updateComplete;
+    expect(banner(card)).toBeNull(); // hold gone ⇒ ovals back
+    card.hass = { ...hass, states: { ...hass.states, 'select.t_current_mode': mode('unknown') } };
+    await card.updateComplete;
+    expect(bannerShown(card)).toBe(true);
+  });
+
+  it('brings the banner back if the clear call fails', async () => {
+    const { card } = await mountHeld(true);
+    fireAction(card, 'clear-hold');
+    await card.updateComplete;
+    await Promise.resolve();
+    await Promise.resolve();
+    await card.updateComplete;
+    expect(bannerShown(card)).toBe(true);
+  });
+});

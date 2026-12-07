@@ -121,6 +121,16 @@ export interface EcoseeCardConfig {
    *  scrubber keeps this gap by *pushing* the paired setpoint instead of stalling.
    *  Absent ⇒ the unit default (3°F / 1.5°C). `0` lets the two setpoints meet. */
   min_gap?: number;
+  /** Opt-in Hold banner (ADR-0012): an entity that clears a temperature hold and
+   *  hands control back to the program — e.g. a HomeKit ecobee's
+   *  `button.<name>_clear_hold`, or a `script`. When set, the Home Screen shows a
+   *  device-style "66 - 76 · Hold ✕" banner while a hold is active; its ✕ presses
+   *  this entity. Absent ⇒ no banner (ADR-0004 still holds for everyone else). */
+  clear_hold_entity?: string;
+  /** Optional explicit hold indicator (a binary_sensor / input_boolean / template
+   *  whose `on` means "a hold is active"). Overrides the Card's own detection
+   *  (native ecobee `preset_mode: temp`, or a HomeKit ecobee's program setpoints). */
+  hold_entity?: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -150,7 +160,9 @@ export function parseConfig(raw: unknown): EcoseeCardConfig {
       | 'fan_min_on_time_entity'
       | 'air_quality_entity'
       | 'uv_index_entity'
-      | 'background_color',
+      | 'background_color'
+      | 'clear_hold_entity'
+      | 'hold_entity',
   ): string | undefined => {
     const value = raw[key];
     if (value === undefined) return undefined;
@@ -181,6 +193,8 @@ export function parseConfig(raw: unknown): EcoseeCardConfig {
     standby: parseStandby(raw.standby),
     show_fan: parseShowFan(raw.show_fan),
     min_gap: parseMinGap(raw.min_gap),
+    clear_hold_entity: optionalString('clear_hold_entity'),
+    hold_entity: optionalString('hold_entity'),
   };
 }
 

@@ -30,6 +30,7 @@ import { ensureBundledFont } from './styles/bundled-font';
 import { resolveDeviceSize } from './device-size';
 import type { HomeAssistant, LovelaceCard } from './types/hass';
 import type { HomeActionDetail } from './screens/home-screen';
+import { clearHoldCall, HOLD_CLEAR_GRACE_MS } from './climate/hold';
 import { toStandbyView } from './screens/standby-view';
 import './screens/home-screen';
 import './screens/standby-screen';
@@ -149,6 +150,14 @@ export class EcoseeCard extends LitElement implements LovelaceCard {
    *  and publishing `--ecosee-scale` (applied as one transform) sidesteps that and
    *  keeps the layout from ever reflowing per-width. */
   private _resizeObserver?: ResizeObserver;
+
+  /** When the Hold banner's ✕ was pressed (ADR-0012). The thermostat can take
+   *  several seconds to report the program back, so the banner switches at once to
+   *  "Pending update" and stays that way until the hold is gone (the ovals return),
+   *  the clear call fails, or {@link HOLD_CLEAR_GRACE_MS} passes without the hold
+   *  clearing (the normal banner returns). */
+  private _holdClearedAt?: number;
+  private _holdClearTimer?: ReturnType<typeof setTimeout>;
 
   /** The Overlay currently on top of the stack, if any. */
   private get _overlay(): OverlayKind | undefined {
@@ -347,6 +356,7 @@ export class EcoseeCard extends LitElement implements LovelaceCard {
     // detached card.
     this._inactivity.stop();
     this._standbyTimer.stop();
+    this._endHoldClear();
     this._resizeObserver?.disconnect();
     this._resizeObserver = undefined;
     if (typeof document !== 'undefined' && document.fonts) {
@@ -499,7 +509,15 @@ export class EcoseeCard extends LitElement implements LovelaceCard {
         </div>
       `;
     }
-    const view = toHomeView(this.hass, this._config);
+    let view = toHomeView(this.hass, this._config);
+    if (this._holdClearedAt !== undefined) {
+      // Clear in flight (ADR-0012): show the banner as "Pending update" while the
+      // thermostat catches up. Plain (non-reactive) field, so resetting it here
+      // re-renders nothing.
+      const pending = view.hold && Date.now() - this._holdClearedAt < HOLD_CLEAR_GRACE_MS;
+      if (pending) view = { ...view, hold: { ...view.hold!, pending: true } };
+      else this._endHoldClear();
+    }
     // An open Overlay replaces the Home Screen rather than covering it (as Standby
     // does), so a see-through `background_color` never shows Home behind a menu.
     const overlay = this._renderOverlay(view);
@@ -573,8 +591,34 @@ export class EcoseeCard extends LitElement implements LovelaceCard {
       case 'weather':
         this._open('weather', 'home');
         break;
+      case 'clear-hold': {
+        // The Hold banner's ✕ (ADR-0012): press the user's configured clear-hold
+        // entity and switch the banner to "Pending update" straight away rather than
+        // leaving it unchanged for the seconds the thermostat takes to report the
+        // program back. If the call fails, or the hold is still there after the
+        // grace period, the normal banner (with its ✕) returns.
+        const entityId = this._config?.clear_hold_entity;
+        if (!this.hass || !entityId) break;
+        const { domain, service, data } = clearHoldCall(entityId);
+        this._holdClearedAt = Date.now();
+        clearTimeout(this._holdClearTimer);
+        this._holdClearTimer = setTimeout(() => this.requestUpdate(), HOLD_CLEAR_GRACE_MS);
+        this.requestUpdate();
+        Promise.resolve(this.hass.callService(domain, service, data)).catch(() => {
+          this._endHoldClear();
+          this.requestUpdate();
+        });
+        break;
+      }
     }
   };
+
+  /** End the optimistic Hold-banner clear: the banner follows the live state again. */
+  private _endHoldClear(): void {
+    this._holdClearedAt = undefined;
+    clearTimeout(this._holdClearTimer);
+    this._holdClearTimer = undefined;
+  }
 
   /** Open an Overlay: gate on its availability, run its open side-effect, then place
    *  it on the nav stack. `'home'` replaces the bare Home Screen (so dismissing

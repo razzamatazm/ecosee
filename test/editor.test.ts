@@ -24,6 +24,8 @@ describe('editorSchema — coverage', () => {
       'humidity_entity',
       'air_quality_entity',
       'uv_index_entity',
+      'clear_hold_entity',
+      'hold_entity',
       'sensors',
       'show_fan',
       'inactivity_timeout',
