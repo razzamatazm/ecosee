@@ -131,6 +131,22 @@ export function editorSchema(): EditorField[] {
       selector: { entity: { domain: 'sensor' } },
     },
     {
+      name: 'clear_hold_entity',
+      label: 'Clear hold entity',
+      helper:
+        'Optional. A button or script that clears a temperature hold (e.g. an ecobee ' +
+        '"Clear hold" button). Shows a Hold banner with an ✕ while a hold is active.',
+      selector: { entity: { domain: ['button', 'input_button', 'script'] } },
+    },
+    {
+      name: 'hold_entity',
+      label: 'Hold indicator entity',
+      helper:
+        'Optional. An on/off entity that is on while a hold is active. Only needed if the ' +
+        'Hold banner does not appear on its own. Ignored unless a clear hold entity is set.',
+      selector: { entity: { domain: ['binary_sensor', 'input_boolean'] } },
+    },
+    {
       // Anchor for the Sensors block. `composeEditorSchema` replaces this single
       // field with one entity picker per sensor (each followed by its display-name
       // field) plus a trailing empty picker to add another; the base field only

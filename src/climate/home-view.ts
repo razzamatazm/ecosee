@@ -2,6 +2,7 @@ import type { HomeAssistant } from '../types/hass';
 import type { EcoseeCardConfig } from '../config';
 import { num } from './parse';
 import { toFanModel, showFanAffordance } from './fan';
+import { toHoldView, type HoldView } from './hold';
 
 // The graceful-degradation seam (ADR-0001). `toHomeView` is a pure function from
 // raw `hass` + config to a normalized, already-degraded view model: every field
@@ -92,6 +93,10 @@ export interface HomeView {
   /** The optional UV-index gauge, or `null` when no usable `uv_index_entity` is
    *  configured (the gauge is then hidden — ADR-0001 graceful degradation). */
   uvIndex: UvIndexView | null;
+  /** The opt-in Hold banner (ADR-0012), or `null`/absent when no
+   *  `clear_hold_entity` is configured or no hold is active. When present it takes
+   *  the setpoint ovals' place, as on the device. */
+  hold?: HoldView | null;
 }
 
 /** Entity states that carry no usable data — a Card/Overlay degrades to its
@@ -297,6 +302,7 @@ export function toHomeView(hass: HomeAssistant, config: EcoseeCardConfig): HomeV
     fanAvailable: showFanAffordance(toFanModel(hass, config), config.show_fan),
     airQuality: toAirQuality(hass, config),
     uvIndex: toUvIndex(hass, config),
+    hold: toHoldView(hass, config, mode, setpoints),
   };
 }
 

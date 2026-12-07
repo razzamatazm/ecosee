@@ -15,7 +15,13 @@ import { renderShape, shapeStyles } from '../styles/shape';
 /** Actions the Home Screen surfaces to the host card. `temperature` opens the
  *  Temperature Adjust overlay; `system-mode` / `weather` / `fan` / `menu` open later
  *  Overlays. `fan` is the top-row shortcut into the Fan sub-screen (issue #45). */
-export type HomeAction = 'menu' | 'temperature' | 'weather' | 'system-mode' | 'fan';
+export type HomeAction =
+  | 'menu'
+  | 'temperature'
+  | 'weather'
+  | 'system-mode'
+  | 'fan'
+  | 'clear-hold';
 
 /** Which setpoint a tap should foreground. Carried on a `temperature` action when
  *  it fires from a specific setpoint oval, so the overlay opens editing that one. */
@@ -368,6 +374,73 @@ export class EcoseeHomeScreen extends LitElement {
         color: var(--ecosee-cool, #49b6ea);
       }
 
+      /* Opt-in Hold banner (ADR-0012), after the device's bottom pill: an outlined
+       stadium holding the held setpoints (heat amber, cool blue), a "Hold" word and
+       a circled ✕ that clears the hold. Replaces the setpoint ovals while shown. */
+      .hold {
+        display: inline-flex;
+        align-items: center;
+        gap: 2.4cqw;
+        padding: 1.4cqw 1.6cqw 1.4cqw 4.4cqw;
+        border: 0.6cqw solid var(--ecosee-accent, #62cfe9);
+        border-radius: 999px;
+        box-shadow: 0 0 2.4cqw color-mix(in srgb, var(--ecosee-accent, #62cfe9) 35%, transparent);
+        font-size: 6.4cqw;
+        font-weight: 600;
+        line-height: 1;
+        color: var(--ecosee-fg, #d4eff9);
+      }
+      .hold .range {
+        display: inline-flex;
+        align-items: center;
+        gap: 1.4cqw;
+        cursor: pointer;
+      }
+      .hold .h {
+        color: var(--ecosee-heat, #f3a13c);
+      }
+      .hold .c {
+        color: var(--ecosee-cool, #49b6ea);
+      }
+      .hold .sep {
+        color: var(--ecosee-muted, #6f96a3);
+      }
+      .hold .word {
+        font-weight: 500;
+      }
+      /* Pending (✕ pressed, thermostat not caught up yet): no ✕, a quieter word and a
+       slow pulse until the thermostat reports the program back. */
+      .hold.pending {
+        padding-right: 4.4cqw;
+        animation: hold-pending 1.6s ease-in-out infinite;
+      }
+      .hold.pending .word {
+        font-size: 0.7em;
+        color: var(--ecosee-muted, #6f96a3);
+      }
+      @keyframes hold-pending {
+        50% {
+          opacity: 0.55;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .hold.pending {
+          animation: none;
+        }
+      }
+      .hold .clear {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 7.4cqw;
+        height: 7.4cqw;
+        border: 0.5cqw solid currentColor;
+        border-radius: 50%;
+        font-size: 4.4cqw;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
       .unavailable {
         font-size: 8cqw;
         font-weight: 300;
@@ -540,7 +613,7 @@ export class EcoseeHomeScreen extends LitElement {
                   >
                     ${formatTemp(view.currentTemp, view.unit)}
                   </button>
-                  ${this._renderSetpoints(view)}
+                  ${view.hold ? this._renderHold(view) : this._renderSetpoints(view)}
                 `
               : html`<div class="unavailable">${view.name} unavailable</div>`
           }
@@ -643,6 +716,45 @@ export class EcoseeHomeScreen extends LitElement {
       <div class="setpoints" part="setpoints">
         ${setpoints.heat !== null ? this._renderOval('heat', setpoints.heat, view.unit) : nothing}
         ${setpoints.cool !== null ? this._renderOval('cool', setpoints.cool, view.unit) : nothing}
+      </div>
+    `;
+  }
+
+  /** The opt-in Hold banner (ADR-0012): held setpoints + "Hold", tappable to adjust,
+   *  and a ✕ that emits `clear-hold` so the host presses `clear_hold_entity`. */
+  private _renderHold(view: HomeView): TemplateResult | typeof nothing {
+    const hold = view.hold;
+    if (!hold) return nothing;
+    const heat =
+      hold.heat !== null ? html`<span class="h">${formatTemp(hold.heat, view.unit)}</span>` : nothing;
+    const cool =
+      hold.cool !== null ? html`<span class="c">${formatTemp(hold.cool, view.unit)}</span>` : nothing;
+    const sep = hold.heat !== null && hold.cool !== null ? html`<span class="sep">-</span>` : nothing;
+    return html`
+      <div class="hold ${hold.pending ? 'pending' : ''}" part="hold">
+        <button
+          class="range"
+          aria-label="Adjust temperature"
+          @click=${() => this._emit('temperature')}
+        >
+          ${heat}${sep}${cool}
+          ${
+            hold.pending
+              ? html`<span class="word" role="status">Pending update</span>`
+              : html`<span class="word">Hold</span>`
+          }
+        </button>
+        ${
+          hold.pending
+            ? nothing
+            : html`<button
+                class="clear"
+                aria-label="Clear hold and resume schedule"
+                @click=${() => this._emit('clear-hold')}
+              >
+                ✕
+              </button>`
+        }
       </div>
     `;
   }
