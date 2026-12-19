@@ -98,6 +98,12 @@ const VERSION = version;
  * <ecosee-home-screen>. It also owns the overlay shell: opening an Overlay over
  * the Home Screen, dismissing it, and applying the service calls Overlays emit.
  */
+/** True when two Temperature Adjust models carry the same editable state —
+ *  everything but `active`, which is the overlay's view choice, not entity state. */
+function sameEditableState(a: TempAdjustModel, b: TempAdjustModel): boolean {
+  return JSON.stringify({ ...a, active: null }) === JSON.stringify({ ...b, active: null });
+}
+
 @customElement(CARD_TYPE)
 export class EcoseeCard extends LitElement implements LovelaceCard {
   @property({ attribute: false }) hass?: HomeAssistant;
@@ -107,10 +113,13 @@ export class EcoseeCard extends LitElement implements LovelaceCard {
    *  Main Menu returns to the menu, while one opened straight from the Home Screen
    *  returns to Home. Empty ⇒ the bare Home Screen. */
   @state() private _nav: OverlayKind[] = [];
-  /** Open-time *seed* for the Temperature Adjust overlay (not the live edit
-   *  state — the overlay owns that). Captured once on open and held by reference,
-   *  not recomputed per render, so the overlay's in-progress edits survive `hass`
-   *  updates rather than being reset on every state push. */
+  /** The *seed* for the Temperature Adjust overlay (not the live edit state — the
+   *  overlay owns that). Captured on open and held by reference, not recomputed per
+   *  render, so unrelated `hass` pushes (current temp, humidity, …) don't hand the
+   *  overlay a new model. It is replaced only when the entity's editable state
+   *  itself changes (`willUpdate`), so the overlay can see a write confirmed and
+   *  its reconcile fallback defers to the entity's current setpoints, not the
+   *  ones from when the overlay opened. */
   @state() private _tempSeed?: TempAdjustModel;
   /** Which setpoint the next Temperature Adjust open should foreground, set when the
    *  open came from a specific setpoint oval (heat / cool) rather than the current-
@@ -358,6 +367,18 @@ export class EcoseeCard extends LitElement implements LovelaceCard {
     // clientWidth is only meaningful once the host is laid out; the observe-time
     // callback can land before that, so re-measure after the first render.
     this._syncDeviceScale();
+  }
+
+  protected override willUpdate(changed: PropertyValues): void {
+    // Keep the Temperature Adjust seed in step with the entity (see `_tempSeed`).
+    // The overlay's own guards (mid-drag, pending write) decide whether to adopt it,
+    // and it keeps its own foregrounded setpoint when it does. A model with no
+    // editable setpoint (Off, unavailable) leaves the seed as it is, so the open
+    // editor never goes blank under the user.
+    if (changed.has('hass') && this._overlay === 'temperature' && this._tempSeed) {
+      const fresh = this.hass && this._config && toTempAdjustModel(this.hass, this._config);
+      if (fresh?.available && !sameEditableState(fresh, this._tempSeed)) this._tempSeed = fresh;
+    }
   }
 
   protected override updated(changed: PropertyValues): void {
