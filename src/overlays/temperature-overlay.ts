@@ -68,7 +68,8 @@ function sameSetpoints(a: TempAdjustModel, b: TempAdjustModel): boolean {
  */
 @customElement('ecosee-temperature-overlay')
 export class EcoseeTemperatureOverlay extends LitElement {
-  /** Initial model, built by the host card from `hass` (read once on open). */
+  /** The model, built by the host card from `hass`: seeded on open and replaced
+   *  when the entity's editable state changes. */
   @property({ attribute: false }) model?: TempAdjustModel;
   /** The bound entity the emitted `set_temperature` call targets. */
   @property({ attribute: false }) entityId = '';
@@ -292,6 +293,11 @@ export class EcoseeTemperatureOverlay extends LitElement {
    *  mid-interaction. Cleared once the device confirms or `RECONCILE_MS` elapses. */
   private _pending: TempAdjustModel | null = null;
 
+  /** The last write actually sent, until the entity reports it (or the hold gives
+   *  up). While it is unconfirmed the entity may still move, so a report that
+   *  happens to match a queued edit is not proof the edit has landed. */
+  private _sent: TempAdjustModel | null = null;
+
   /** Trailing-debounce timer for the pending write (`WRITE_DEBOUNCE_MS`). */
   private _writeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -310,13 +316,26 @@ export class EcoseeTemperatureOverlay extends LitElement {
     // back to the value the device hasn't applied yet. Re-seed once the device
     // confirms (setpoints match), if the system mode changed underneath us, or
     // when no write is in flight.
+    if (this._sent && sameSetpoints(incoming, this._sent)) this._sent = null;
+    // With an earlier write still unconfirmed, a report matching the queued edit may
+    // be that write's stale echo on the way somewhere else: keep holding.
     const hold =
       this._pending !== null &&
       incoming.mode === this._pending.mode &&
-      !sameSetpoints(incoming, this._pending);
+      (!sameSetpoints(incoming, this._pending) ||
+        (this._writeTimer !== null && this._sent !== null));
     if (hold) return;
-    this._edit = incoming;
+    // Adopting a model cancels any queued (not yet sent) write. Adoption with a write
+    // queued means the entity already reports the edit (nothing left to send) or the
+    // mode changed (the edit no longer applies); either way the flush would send the
+    // adopted model's values as if the user had chosen them.
+    if (this._writeTimer) {
+      clearTimeout(this._writeTimer);
+      this._writeTimer = null;
+    }
+    this._edit = this._keepActive(incoming);
     this._pending = null;
+    this._sent = null;
     this._clearReconcile();
   }
 
@@ -333,6 +352,7 @@ export class EcoseeTemperatureOverlay extends LitElement {
   private _commit(next: TempAdjustModel): void {
     this._edit = next;
     this._pending = next;
+    this._supersedeHold();
     if (this._writeTimer) clearTimeout(this._writeTimer);
     this._writeTimer = setTimeout(() => this._flushWrite(), WRITE_DEBOUNCE_MS);
   }
@@ -340,7 +360,10 @@ export class EcoseeTemperatureOverlay extends LitElement {
   /** Fire the debounced write and start the reconcile hold. */
   private _flushWrite(): void {
     this._writeTimer = null;
-    if (this._edit) this._emit(this._edit);
+    if (this._edit) {
+      this._emit(this._edit);
+      this._sent = this._edit;
+    }
     this._startReconcile();
   }
 
@@ -351,11 +374,27 @@ export class EcoseeTemperatureOverlay extends LitElement {
       // holding and defer to whatever the entity actually reports now.
       this._reconcileTimer = null;
       this._pending = null;
+      this._sent = null;
       if (this.model) {
-        this._edit = this.model;
+        this._edit = this._keepActive(this.model);
         this.requestUpdate();
       }
     }, RECONCILE_MS);
+  }
+
+  /** Adopt an incoming model but keep the setpoint the user has foregrounded: the
+   *  chip they picked is a view choice, and a fresh model from entity state would
+   *  otherwise reset it to the default. */
+  private _keepActive(incoming: TempAdjustModel): TempAdjustModel {
+    return this._edit ? selectSetpoint(incoming, this._edit.active) : incoming;
+  }
+
+  /** A reconcile timer belongs to the write that started it. Any newer user
+   *  interaction (a nudge, a scrub) supersedes it, so the old timer can never
+   *  replace the edit the user is making now: a commit's flush starts a fresh
+   *  hold, and a scrub that commits nothing resumes it on release. */
+  private _supersedeHold(): void {
+    this._clearReconcile();
   }
 
   private _clearReconcile(): void {
@@ -386,6 +425,7 @@ export class EcoseeTemperatureOverlay extends LitElement {
     if (!edit) return;
     // A fresh gesture: clear any leftover tap decision until this release classifies it.
     this._tapToDismiss = false;
+    this._supersedeHold();
     const el = event.currentTarget as HTMLElement;
     // Focus the slider so ↑/↓ keys work after a pointer scrub, but WITHOUT scrolling
     // it into view: on iOS a bare `el.focus()` scrolls the focused element to the top
@@ -430,6 +470,9 @@ export class EcoseeTemperatureOverlay extends LitElement {
       this._commit(this._edit);
       return;
     }
+    // Nothing committed: resume the hold the scrub superseded (a queued write's
+    // flush will start its own).
+    if (this._pending !== null && !this._writeTimer) this._startReconcile();
     // Value-neutral: a real `pointerup` that never moved the value is a *tap*. Defer
     // the dismiss to the trailing `click` (see `_tapToDismiss` / `_onScrubberClick`)
     // rather than closing here — closing on `pointerup` is what let the ghost click

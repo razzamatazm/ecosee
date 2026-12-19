@@ -219,6 +219,320 @@ describe('ecosee-card wiring — apply path', () => {
   });
 });
 
+describe('ecosee-card wiring — Temperature Adjust follows entity state', () => {
+  const increase = (overlay: LitElement) =>
+    (
+      overlay.shadowRoot!.querySelector('button[aria-label="Increase"]') as HTMLButtonElement
+    ).click();
+
+  /** Push a new `hass` the way Home Assistant does on a state change: a fresh
+   *  object, same recording `callService`. */
+  async function pushState(
+    card: EcoseeCard,
+    hass: HomeAssistant,
+    state: string,
+    attributes: Record<string, unknown>,
+  ): Promise<void> {
+    card.hass = { ...hass, states: { 'climate.t': climateEntity(state, attributes) } };
+    await card.updateComplete;
+  }
+
+  it('a second nudge after the reconcile window starts from the confirmed setpoint, not the open-time one', async () => {
+    const attrs = { min_temp: 60, max_temp: 80, target_temp_step: 1 };
+    const { hass, calls } = fakeHass({
+      entities: [climateEntity('heat', { ...attrs, temperature: 70 })],
+    });
+    const card = await mountCard(hass);
+    fireAction(card, 'temperature');
+    await card.updateComplete;
+    const overlay = card.shadowRoot!.querySelector('ecosee-temperature-overlay') as LitElement;
+    await overlay.updateComplete;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+    increase(overlay);
+    vi.advanceTimersByTime(650);
+    expect(calls[0]).toMatchObject({ data: { temperature: 71 } });
+
+    // The device confirms 71; then the reconcile window passes.
+    await pushState(card, hass, 'heat', { ...attrs, temperature: 71 });
+    await overlay.updateComplete;
+    vi.advanceTimersByTime(4100);
+    await overlay.updateComplete;
+
+    increase(overlay);
+    vi.advanceTimersByTime(650);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toMatchObject({ data: { temperature: 72 } });
+  });
+
+  it('keeps the chip the user picked when the entity echoes a write', async () => {
+    const attrs = { min_temp: 60, max_temp: 85, target_temp_step: 1 };
+    const { hass, calls } = fakeHass({
+      entities: [
+        climateEntity('heat_cool', { ...attrs, target_temp_low: 68, target_temp_high: 76 }),
+      ],
+    });
+    const card = await mountCard(hass);
+    // Opened from the number tap: Cool is foregrounded by default.
+    fireAction(card, 'temperature');
+    await card.updateComplete;
+    const overlay = card.shadowRoot!.querySelector('ecosee-temperature-overlay') as LitElement;
+    await overlay.updateComplete;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+    // Switch to the Heat chip, nudge, and let the device confirm.
+    (overlay.shadowRoot!.querySelector('button.chip.heat') as HTMLButtonElement).click();
+    await overlay.updateComplete;
+    increase(overlay);
+    vi.advanceTimersByTime(650);
+    expect(calls[0]).toMatchObject({ data: { target_temp_low: 69, target_temp_high: 76 } });
+    await pushState(card, hass, 'heat_cool', {
+      ...attrs,
+      target_temp_low: 69,
+      target_temp_high: 76,
+    });
+    await overlay.updateComplete;
+
+    // The next nudge still edits Heat.
+    increase(overlay);
+    vi.advanceTimersByTime(650);
+    expect(calls[1]).toMatchObject({ data: { target_temp_low: 70, target_temp_high: 76 } });
+  });
+
+  // --- gap tests (codex-test-gaps 12-18) ---------------------------------------
+
+  type Seeded = { _tempSeed?: unknown };
+  const HC = { min_temp: 60, max_temp: 85, target_temp_step: 1 };
+  const HEAT = { min_temp: 60, max_temp: 80, target_temp_step: 1 };
+
+  /** Mount, open Temperature Adjust (optionally from a setpoint oval), fake timers. */
+  async function open(
+    state: string,
+    attributes: Record<string, unknown>,
+    setpoint?: 'heat' | 'cool',
+  ) {
+    const fh = fakeHass({ entities: [climateEntity(state, attributes)] });
+    const card = await mountCard(fh.hass);
+    fireAction(card, 'temperature', setpoint);
+    await card.updateComplete;
+    const overlay = card.shadowRoot!.querySelector('ecosee-temperature-overlay') as LitElement;
+    await overlay.updateComplete;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const push = async (st: string, attrs: Record<string, unknown>) => {
+      await pushState(card, fh.hass, st, attrs);
+      await overlay.updateComplete;
+    };
+    const bubble = () => overlay.shadowRoot!.querySelector('.bubble')!.textContent!.trim();
+    const pressed = (sp: 'heat' | 'cool') =>
+      overlay.shadowRoot!.querySelector(`button.chip.${sp}`)?.getAttribute('aria-pressed');
+    return { ...fh, card, overlay, push, bubble, pressed };
+  }
+
+  it('an unrelated hass push keeps the same seed and overlay model', async () => {
+    const t = await open('heat', { ...HEAT, temperature: 70, current_temperature: 71 });
+    const seed = (t.card as unknown as Seeded)._tempSeed;
+    const model = (t.overlay as unknown as { model: unknown }).model;
+    await t.push('heat', { ...HEAT, temperature: 70, current_temperature: 72, humidity: 40 });
+    expect((t.card as unknown as Seeded)._tempSeed).toBe(seed);
+    expect((t.overlay as unknown as { model: unknown }).model).toBe(model);
+  });
+
+  it('follows an external setpoint change while idle (no write pending)', async () => {
+    const t = await open('heat', { ...HEAT, temperature: 70 });
+    await t.push('heat', { ...HEAT, temperature: 73 });
+    expect(t.bubble()).toContain('73');
+    increase(t.overlay);
+    vi.advanceTimersByTime(650);
+    expect(t.calls[0]).toMatchObject({ data: { temperature: 74 } });
+  });
+
+  it('a Cool-only setpoint change refreshes the seed', async () => {
+    const t = await open('heat_cool', { ...HC, target_temp_low: 68, target_temp_high: 76 });
+    await t.push('heat_cool', { ...HC, target_temp_low: 68, target_temp_high: 78 });
+    increase(t.overlay); // Cool is foregrounded by default
+    vi.advanceTimersByTime(650);
+    expect(t.calls[0]).toMatchObject({ data: { target_temp_low: 68, target_temp_high: 79 } });
+  });
+
+  it('a change to the editing limits refreshes the seed even with the same setpoints', async () => {
+    const t = await open('heat', { ...HEAT, temperature: 70 });
+    const seed = (t.card as unknown as Seeded)._tempSeed;
+    await t.push('heat', { ...HEAT, max_temp: 70, temperature: 70 });
+    expect((t.card as unknown as Seeded)._tempSeed).not.toBe(seed);
+    increase(t.overlay); // clamped to the new max (the stale seed would allow 71)
+    vi.advanceTimersByTime(650);
+    expect(t.calls[0]).toMatchObject({ data: { temperature: 70 } });
+  });
+
+  it('follows a mode change, foregrounding the remaining setpoint', async () => {
+    const t = await open('heat_cool', { ...HC, target_temp_low: 68, target_temp_high: 76 });
+    expect(t.pressed('cool')).toBe('true');
+    await t.push('heat', { ...HC, temperature: 70 });
+    increase(t.overlay);
+    vi.advanceTimersByTime(650);
+    expect(t.calls[0]).toMatchObject({ data: { temperature: 71 } });
+  });
+
+  it('a refreshed seed keeps the setpoint the overlay was opened on', async () => {
+    const t = await open('heat_cool', { ...HC, target_temp_low: 68, target_temp_high: 76 }, 'heat');
+    await t.push('heat_cool', { ...HC, target_temp_low: 70, target_temp_high: 76 });
+    expect(t.pressed('heat')).toBe('true');
+    increase(t.overlay);
+    vi.advanceTimersByTime(650);
+    expect(t.calls[0]).toMatchObject({ data: { target_temp_low: 71, target_temp_high: 76 } });
+  });
+
+  it('a matching echo releases the optimistic hold at once', async () => {
+    const t = await open('heat', { ...HEAT, temperature: 70 });
+    increase(t.overlay);
+    vi.advanceTimersByTime(650);
+    await t.push('heat', { ...HEAT, temperature: 71 }); // the device confirms
+    await t.push('heat', { ...HEAT, temperature: 74 }); // then someone else changes it
+    expect(t.bubble()).toContain('74'); // no longer held at 71
+  });
+
+  it('after an unconfirmed write, the reconcile timeout defers to the latest reported setpoint', async () => {
+    const t = await open('heat', { ...HEAT, temperature: 70 });
+    increase(t.overlay);
+    vi.advanceTimersByTime(650); // wrote 71
+    await t.push('heat', { ...HEAT, temperature: 72 }); // non-matching report: held
+    expect(t.bubble()).toContain('71');
+    vi.advanceTimersByTime(4100);
+    await t.overlay.updateComplete;
+    expect(t.bubble()).toContain('72');
+    increase(t.overlay);
+    vi.advanceTimersByTime(650);
+    expect(t.calls[1]).toMatchObject({ data: { temperature: 73 } });
+  });
+
+  it('the picked chip survives the reconcile timeout', async () => {
+    const t = await open('heat_cool', { ...HC, target_temp_low: 68, target_temp_high: 76 });
+    (t.overlay.shadowRoot!.querySelector('button.chip.heat') as HTMLButtonElement).click();
+    await t.overlay.updateComplete;
+    increase(t.overlay);
+    vi.advanceTimersByTime(650); // wrote 69/76; the device never echoes
+    vi.advanceTimersByTime(4100);
+    await t.overlay.updateComplete;
+    expect(t.pressed('heat')).toBe('true');
+  });
+
+  it("a mode change under a queued write drops it instead of sending the new mode's value", async () => {
+    const t = await open('heat', { ...HEAT, temperature: 68 });
+    increase(t.overlay); // Heat 69 queued
+    await t.push('cool', { ...HEAT, temperature: 76 });
+    vi.advanceTimersByTime(650);
+    expect(t.calls).toEqual([]);
+  });
+
+  // class: a queued write sends an adopted model's values instead of the user's edit
+  it("a matching report then a different one before the flush sends neither as the user's edit", async () => {
+    const t = await open('heat', { ...HEAT, temperature: 70 });
+    increase(t.overlay); // 71 queued
+    await t.push('heat', { ...HEAT, temperature: 71 }); // already there: nothing to send
+    await t.push('heat', { ...HEAT, temperature: 75 }); // someone else moves it
+    vi.advanceTimersByTime(650);
+    expect(t.calls).toEqual([]);
+    expect(t.bubble()).toContain('75');
+  });
+
+  it('late reports of earlier writes do not cancel the latest queued edit', async () => {
+    const t = await open('heat', { ...HEAT, temperature: 70 });
+    const press = async (label: string) => {
+      (
+        t.overlay.shadowRoot!.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement
+      ).click();
+      await t.overlay.updateComplete;
+    };
+    await press('Increase');
+    vi.advanceTimersByTime(650); // sent 71
+    await press('Increase');
+    vi.advanceTimersByTime(650); // sent 72
+    await press('Decrease'); // 71 queued
+    await t.push('heat', { ...HEAT, temperature: 71 }); // write 1's late report
+    await t.push('heat', { ...HEAT, temperature: 72 }); // write 2's late report
+    vi.advanceTimersByTime(650);
+    expect(t.calls.map((c) => c.data?.temperature)).toEqual([71, 72, 71]);
+    expect(t.bubble()).toContain('71');
+  });
+
+  it('an entity going unavailable leaves the open editor in place', async () => {
+    const t = await open('heat', { ...HEAT, temperature: 68 });
+    const seed = (t.card as unknown as Seeded)._tempSeed;
+    await t.push('unavailable', {});
+    expect((t.card as unknown as Seeded)._tempSeed).toBe(seed);
+    expect(t.bubble()).toContain('68');
+  });
+
+  it('an older reconcile timer does not replace a newer queued edit', async () => {
+    const t = await open('heat', { ...HEAT, temperature: 70 });
+    increase(t.overlay);
+    vi.advanceTimersByTime(650); // wrote 71; its reconcile hold runs ~4 s
+    await t.push('heat', { ...HEAT, temperature: 74 }); // non-matching report: held
+    vi.advanceTimersByTime(3900); // just before the old deadline
+    increase(t.overlay); // 71 -> 72, queued
+    vi.advanceTimersByTime(650); // the old deadline passes inside this debounce
+    expect(t.calls[t.calls.length - 1]).toMatchObject({ data: { temperature: 72 } });
+  });
+
+  // class: an older reconcile timer replaces a newer user edit (nudge or scrub)
+  it('an older reconcile timer does not replace a scrub in progress', async () => {
+    const t = await open('heat', { ...HEAT, temperature: 70 });
+    increase(t.overlay);
+    vi.advanceTimersByTime(650); // wrote 71; its reconcile hold runs ~4 s
+    await t.push('heat', { ...HEAT, temperature: 74 }); // non-matching report: held
+    const scrubber = t.overlay.shadowRoot!.querySelector('.scrubber') as HTMLElement;
+    const ptr = (type: string, y: number) =>
+      scrubber.dispatchEvent(
+        new PointerEvent(type, { clientY: y, pointerId: 1, bubbles: true, composed: true }),
+      );
+    ptr('pointerdown', 100);
+    ptr('pointermove', 144); // 71 -> 73
+    vi.advanceTimersByTime(4100); // the old deadline passes mid-scrub
+    await t.overlay.updateComplete;
+    expect(t.bubble()).toContain('73');
+    ptr('pointerup', 144);
+    vi.advanceTimersByTime(650);
+    expect(t.calls[t.calls.length - 1]).toMatchObject({ data: { temperature: 73 } });
+  });
+
+  it('a scrub that commits nothing resumes the superseded hold', async () => {
+    const t = await open('heat', { ...HEAT, temperature: 70 });
+    increase(t.overlay);
+    vi.advanceTimersByTime(650); // wrote 71
+    await t.push('heat', { ...HEAT, temperature: 74 }); // held at 71
+    const scrubber = t.overlay.shadowRoot!.querySelector('.scrubber') as HTMLElement;
+    const ptr = (type: string, y: number) =>
+      scrubber.dispatchEvent(
+        new PointerEvent(type, { clientY: y, pointerId: 1, bubbles: true, composed: true }),
+      );
+    ptr('pointerdown', 100);
+    ptr('pointermove', 122);
+    ptr('pointermove', 100); // back to 71: nothing to commit
+    ptr('pointerup', 100);
+    expect(t.bubble()).toContain('71');
+    vi.advanceTimersByTime(4100); // the resumed hold expires
+    await t.overlay.updateComplete;
+    expect(t.bubble()).toContain('74');
+    expect(t.calls).toHaveLength(1);
+  });
+
+  it('a live update mid-scrub leaves the in-progress edit alone', async () => {
+    const t = await open('heat', { ...HEAT, temperature: 70 });
+    const scrubber = t.overlay.shadowRoot!.querySelector('.scrubber') as HTMLElement;
+    const ptr = (type: string, y: number) =>
+      scrubber.dispatchEvent(
+        new PointerEvent(type, { clientY: y, pointerId: 1, bubbles: true, composed: true }),
+      );
+    ptr('pointerdown', 100);
+    ptr('pointermove', 144); // 70 -> 72
+    await t.push('heat', { ...HEAT, temperature: 75 });
+    expect(t.bubble()).toContain('72');
+    ptr('pointerup', 144);
+    vi.advanceTimersByTime(650);
+    expect(t.calls[0]).toMatchObject({ data: { temperature: 72 } });
+  });
+});
+
 describe('ecosee-card wiring — navigation (tab bar)', () => {
   it('the gear opens a Main Menu section directly; a tab switch replaces it; dismiss returns Home', async () => {
     const { hass } = fakeHass({
